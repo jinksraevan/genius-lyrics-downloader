@@ -4,8 +4,13 @@ import re
 import time
 from pathlib import Path
 from collections import defaultdict
+from dotenv import load_dotenv
 
-GENIUS_TOKEN = "your_token_here"
+load_dotenv()
+
+GENIUS_TOKEN = os.getenv("GENIUS_TOKEN")
+if not GENIUS_TOKEN:
+    raise ValueError("GENIUS_TOKEN is not set. Add it to your .env file.")
 
 # Initialize Genius client
 genius = lyricsgenius.Genius(GENIUS_TOKEN)
@@ -266,7 +271,7 @@ def download_multiple_artists(artists, test_limit=0):
 
 if __name__ == "__main__":
     # Example usage - single artist with test limit
-    download_and_convert("Empire of the Sun", test_limit=0)
+    download_and_convert("The Heavy", test_limit=5)
 
     # To download full discography, set test_limit=0:
     # download_and_convert("Portugal. The Man", test_limit=0)
