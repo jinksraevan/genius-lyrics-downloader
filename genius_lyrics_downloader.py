@@ -12,7 +12,7 @@ genius = lyricsgenius.Genius(GENIUS_TOKEN)
 genius.sleep_time = 3.0  # Wait 3 seconds between requests to avoid rate limiting
 genius.timeout = 20  # Increase timeout to 20 seconds (default is 5)
 genius.retries = 3  # Retry failed requests 3 times
-genius.excluded_terms = ["Remix", "Live", "Edit", "Acoustic", "Instrumental", "Version", "Extended", "Mix", "Stripped", "Spotify"]
+genius.excluded_terms = ["Remix", "Live", "Edit", "Acoustic", "Instrumental", "Version", "Extended", "Mix", "Stripped", "Spotify", "Rework"]
 genius.remove_section_headers = False  # Keep section headers like [Chorus], [Verse], etc.
 
 
