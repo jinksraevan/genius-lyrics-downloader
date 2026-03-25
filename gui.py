@@ -1,5 +1,6 @@
 import sys
 import os
+import re
 import threading
 from pathlib import Path
 from tkinter import filedialog
@@ -172,6 +173,21 @@ class App(ctk.CTk):
             command=self._cancel_download,
         )
 
+        # -- Progress ------------------------------------------------
+        progress_frame = ctk.CTkFrame(self, fg_color="transparent")
+        progress_frame.grid(row=row, column=0, padx=24, pady=(0, 8), sticky="ew")
+        progress_frame.grid_columnconfigure(0, weight=1)
+        row += 1
+
+        self.progress_label = ctk.CTkLabel(
+            progress_frame, text="", font=ctk.CTkFont(size=12), text_color="gray",
+        )
+        self.progress_label.grid(row=0, column=0, sticky="w")
+
+        self.progress_bar = ctk.CTkProgressBar(progress_frame)
+        self.progress_bar.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.progress_bar.set(0)
+
         # -- Log -----------------------------------------------------
         log_frame = ctk.CTkFrame(self, fg_color="transparent")
         log_frame.grid(row=row, column=0, padx=24, pady=(0, 20), sticky="nsew")
@@ -335,6 +351,7 @@ class App(ctk.CTk):
         self._log("-" * 50)
 
         self._cancel_event = threading.Event()
+        self._reset_progress()
         self._show_cancel_button()
 
         thread = threading.Thread(
@@ -378,6 +395,8 @@ class App(ctk.CTk):
     def _on_download_done(self):
         self._cancel_event = None
         self._show_download_button()
+        self.progress_bar.set(1)
+        self.progress_label.configure(text="Complete")
         self._log("=" * 50)
         self._log("Done.")
 
@@ -389,13 +408,37 @@ class App(ctk.CTk):
         self.btn_cancel.grid_forget()
         self.btn_download.grid(row=0, column=0, columnspan=2, sticky="ew")
 
+    def _update_progress(self, current, total, label):
+        """Update the progress bar and label (must run on main thread)."""
+        fraction = current / total if total > 0 else 0
+        self.progress_bar.set(fraction)
+        self.progress_label.configure(text=f"{label}  ({current}/{total})")
+
+    def _reset_progress(self):
+        self.progress_bar.set(0)
+        self.progress_label.configure(text="")
+
+    _RE_SONG = re.compile(r'^\[(\d+)/(\d+)\]\s+(.+)')
+    _RE_ARTIST = re.compile(r'^\[Artist\s+(\d+)/(\d+)\]')
+
     def _log(self, text):
-        """Append a line to the log box (thread-safe)."""
+        """Append a line to the log box and update progress bar (thread-safe)."""
         def _append():
             self.log_box.configure(state="normal")
             self.log_box.insert("end", text + "\n")
             self.log_box.see("end")
             self.log_box.configure(state="disabled")
+
+            m = self._RE_SONG.match(text)
+            if m:
+                cur, tot, title = int(m.group(1)), int(m.group(2)), m.group(3)
+                self._update_progress(cur, tot, title)
+                return
+
+            m = self._RE_ARTIST.match(text)
+            if m:
+                cur, tot = int(m.group(1)), int(m.group(2))
+                self._update_progress(cur, tot, f"Artist {cur}/{tot}")
 
         self.after(0, _append)
 
