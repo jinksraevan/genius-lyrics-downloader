@@ -21,6 +21,18 @@ genius.excluded_terms = ["Remix", "Live", "Edit", "Acoustic", "Instrumental", "V
 genius.remove_section_headers = False  # Keep section headers like [Chorus], [Verse], etc.
 
 
+def yaml_safe(value):
+    """
+    Wrap a YAML value in double quotes if it contains characters that would
+    break frontmatter parsing (colon, hash, leading/trailing whitespace, etc.).
+    Internal double quotes are escaped.
+    """
+    value = str(value)
+    if any(c in value for c in (':', '#', '"', "'")):
+        return '"' + value.replace('"', '\\"') + '"'
+    return value
+
+
 def sanitize_filename(filename):
     """
     Remove or replace characters that are invalid for Windows/Obsidian filenames.
@@ -124,12 +136,13 @@ def create_song_section(song, artist_name):
     return section
 
 
-def download_and_convert(artist_name, test_limit=0, max_retries=3):
+def download_and_convert(artist_name, output_dir, test_limit=0, max_retries=3):
     """
     Download artist's songs from Genius and save as album-based markdown files.
 
     Args:
         artist_name: Name of the artist to search for
+        output_dir: Directory where the artist folder will be created
         test_limit: Number of songs to download (0 = all songs)
         max_retries: Number of times to retry on timeout (default: 3)
     """
@@ -172,9 +185,9 @@ def download_and_convert(artist_name, test_limit=0, max_retries=3):
             'album_art_url': album_art_url
         })
 
-    # Create artist directory in current working directory
+    # Create artist directory inside the chosen output directory
     sanitized_artist = sanitize_filename(artist_name)
-    artist_dir = Path.cwd() / sanitized_artist
+    artist_dir = Path(output_dir) / sanitized_artist
     artist_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"\n📁 Saving to: {artist_dir}\n")
@@ -202,8 +215,8 @@ def download_and_convert(artist_name, test_limit=0, max_retries=3):
 
             # Build the markdown file content
             content = "---\n"
-            content += f"artist: {artist.name}\n"
-            content += f"album: {album_name}\n"
+            content += f"artist: {yaml_safe(artist.name)}\n"
+            content += f"album: {yaml_safe(album_name)}\n"
 
             if release_date:
                 content += f"release_date: {release_date}\n"
@@ -244,12 +257,13 @@ def download_and_convert(artist_name, test_limit=0, max_retries=3):
     print(f"{'='*70}\n")
 
 
-def download_multiple_artists(artists, test_limit=0):
+def download_multiple_artists(artists, output_dir, test_limit=0):
     """
     Download lyrics for multiple artists.
 
     Args:
         artists: List of artist names
+        output_dir: Directory where artist folders will be created
         test_limit: Number of songs per artist (0 = all songs)
     """
     print(f"\n{'#'*70}")
@@ -258,7 +272,7 @@ def download_multiple_artists(artists, test_limit=0):
 
     for idx, artist in enumerate(artists, 1):
         print(f"\n[Artist {idx}/{len(artists)}]")
-        download_and_convert(artist, test_limit=test_limit)
+        download_and_convert(artist, output_dir, test_limit=test_limit)
 
         # Add a small delay between artists to be respectful to the API
         if idx < len(artists):
@@ -269,19 +283,66 @@ def download_multiple_artists(artists, test_limit=0):
     print(f"{'#'*70}\n")
 
 
+def run_cli():
+    default_dir = os.getenv("OUTPUT_DIR") or str(Path.cwd())
+
+    print("\nGenius Lyrics Downloader")
+    print("=" * 40)
+
+    raw_dir = input(f"Output directory [{default_dir}]: ").strip()
+    output_dir = raw_dir if raw_dir else default_dir
+
+    print("\nDownload mode:")
+    print("  1. Single artist")
+    print("  2. Multiple artists")
+    while True:
+        mode = input("Choice [1/2]: ").strip()
+        if mode in ("1", "2"):
+            break
+        print("Please enter 1 or 2.")
+
+    if mode == "1":
+        artist_name = input("\nArtist name: ").strip()
+        while not artist_name:
+            artist_name = input("Artist name cannot be empty. Artist name: ").strip()
+        artists = [artist_name]
+    else:
+        print("\nEnter artist names one per line. Leave a blank line when done:")
+        artists = []
+        while True:
+            line = input("  Artist: ").strip()
+            if not line:
+                if artists:
+                    break
+                print("  Enter at least one artist.")
+            else:
+                artists.append(line)
+
+    raw_limit = input("\nMax songs per artist (0 = full discography) [0]: ").strip()
+    try:
+        test_limit = int(raw_limit) if raw_limit else 0
+        if test_limit < 0:
+            test_limit = 0
+    except ValueError:
+        print("Invalid number, defaulting to 0 (full discography).")
+        test_limit = 0
+
+    limit_display = "All songs" if test_limit == 0 else f"{test_limit} songs"
+    print("\n--- Summary ---")
+    print(f"Artists : {', '.join(artists)}")
+    print(f"Output  : {output_dir}")
+    print(f"Limit   : {limit_display}")
+
+    confirm = input("\nProceed? [Y/n]: ").strip().lower()
+    if confirm in ("n", "no"):
+        print("Cancelled.")
+        return
+
+    if len(artists) == 1:
+        download_and_convert(artists[0], output_dir, test_limit=test_limit)
+    else:
+        download_multiple_artists(artists, output_dir, test_limit=test_limit)
+
+
 if __name__ == "__main__":
-    # Example usage - single artist with test limit
-    download_and_convert("The Heavy", test_limit=5)
-
-    # To download full discography, set test_limit=0:
-    # download_and_convert("Portugal. The Man", test_limit=0)
-
-    # To download multiple artists:
-    # artists_list = [
-    #     "Portugal. The Man",
-    #     "Alt-J",
-    #     "Glass Animals",
-    #     "Justice",
-    #     "Red Hot Chili Peppers"
-    # ]
-    # download_multiple_artists(artists_list, test_limit=0)
+    run_cli()

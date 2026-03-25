@@ -1,0 +1,22 @@
+# Environment variables - never commit your secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+
+# Output folders (downloaded lyrics)
+*/
+
+# OS
+.DS_Store
+Thumbs.db
