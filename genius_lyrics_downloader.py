@@ -283,66 +283,7 @@ def download_multiple_artists(artists, output_dir, test_limit=0):
     print(f"{'#'*70}\n")
 
 
-def run_cli():
-    default_dir = os.getenv("OUTPUT_DIR") or str(Path.cwd())
-
-    print("\nGenius Lyrics Downloader")
-    print("=" * 40)
-
-    raw_dir = input(f"Output directory [{default_dir}]: ").strip()
-    output_dir = raw_dir if raw_dir else default_dir
-
-    print("\nDownload mode:")
-    print("  1. Single artist")
-    print("  2. Multiple artists")
-    while True:
-        mode = input("Choice [1/2]: ").strip()
-        if mode in ("1", "2"):
-            break
-        print("Please enter 1 or 2.")
-
-    if mode == "1":
-        artist_name = input("\nArtist name: ").strip()
-        while not artist_name:
-            artist_name = input("Artist name cannot be empty. Artist name: ").strip()
-        artists = [artist_name]
-    else:
-        print("\nEnter artist names one per line. Leave a blank line when done:")
-        artists = []
-        while True:
-            line = input("  Artist: ").strip()
-            if not line:
-                if artists:
-                    break
-                print("  Enter at least one artist.")
-            else:
-                artists.append(line)
-
-    raw_limit = input("\nMax songs per artist (0 = full discography) [0]: ").strip()
-    try:
-        test_limit = int(raw_limit) if raw_limit else 0
-        if test_limit < 0:
-            test_limit = 0
-    except ValueError:
-        print("Invalid number, defaulting to 0 (full discography).")
-        test_limit = 0
-
-    limit_display = "All songs" if test_limit == 0 else f"{test_limit} songs"
-    print("\n--- Summary ---")
-    print(f"Artists : {', '.join(artists)}")
-    print(f"Output  : {output_dir}")
-    print(f"Limit   : {limit_display}")
-
-    confirm = input("\nProceed? [Y/n]: ").strip().lower()
-    if confirm in ("n", "no"):
-        print("Cancelled.")
-        return
-
-    if len(artists) == 1:
-        download_and_convert(artists[0], output_dir, test_limit=test_limit)
-    else:
-        download_multiple_artists(artists, output_dir, test_limit=test_limit)
-
-
 if __name__ == "__main__":
-    run_cli()
+    from gui import App
+    app = App()
+    app.mainloop()
