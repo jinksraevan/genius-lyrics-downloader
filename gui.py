@@ -222,6 +222,15 @@ class App(ctk.CTk):
         opts = ctk.CTkFrame(self.settings_frame, fg_color="transparent")
         opts.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
 
+        # Skip existing checkbox
+        self.var_skip_existing = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            opts,
+            text="Skip existing album files (incremental update)",
+            variable=self.var_skip_existing,
+            font=ctk.CTkFont(size=12),
+        ).grid(row=0, column=0, sticky="w")
+
         # Remove section headers checkbox
         env_remove = os.getenv("REMOVE_SECTION_HEADERS", "false").lower() == "true"
         self.var_remove_headers = ctk.BooleanVar(value=env_remove)
@@ -230,11 +239,11 @@ class App(ctk.CTk):
             text="Remove section headers ([Chorus], [Verse], ...)",
             variable=self.var_remove_headers,
             font=ctk.CTkFont(size=12),
-        ).grid(row=0, column=0, sticky="w")
+        ).grid(row=1, column=0, sticky="w", pady=(6, 0))
 
         # API delay
         delay_frame = ctk.CTkFrame(opts, fg_color="transparent")
-        delay_frame.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        delay_frame.grid(row=2, column=0, sticky="w", pady=(8, 0))
 
         ctk.CTkLabel(delay_frame, text="API delay", font=ctk.CTkFont(size=12)).grid(row=0, column=0, sticky="w")
 
@@ -282,6 +291,7 @@ class App(ctk.CTk):
         excluded = [t.strip() for t in raw_terms.splitlines() if t.strip()]
 
         remove_headers = self.var_remove_headers.get()
+        skip_existing = self.var_skip_existing.get()
 
         raw_sleep = self.entry_sleep.get().strip()
         try:
@@ -291,7 +301,7 @@ class App(ctk.CTk):
         except ValueError:
             sleep_time = 3.0
 
-        return excluded, remove_headers, sleep_time
+        return excluded, remove_headers, sleep_time, skip_existing
 
     def _start_download(self):
         output_dir = self.entry_dir.get().strip()
@@ -314,12 +324,14 @@ class App(ctk.CTk):
             self._log("ERROR: Song limit must be a number. Defaulting to 0.")
             limit = 0
 
-        excluded, remove_headers, sleep_time = self._read_settings()
+        excluded, remove_headers, sleep_time, skip_existing = self._read_settings()
 
         limit_display = "full discography" if limit == 0 else f"{limit} songs"
         self._log(f"Artists : {', '.join(artists)}")
         self._log(f"Output  : {output_dir}")
         self._log(f"Limit   : {limit_display}")
+        if skip_existing:
+            self._log("Mode    : incremental (skipping existing files)")
         self._log("-" * 50)
 
         self._cancel_event = threading.Event()
@@ -327,7 +339,7 @@ class App(ctk.CTk):
 
         thread = threading.Thread(
             target=self._run_download,
-            args=(artists, output_dir, limit, excluded, remove_headers, sleep_time),
+            args=(artists, output_dir, limit, excluded, remove_headers, sleep_time, skip_existing),
             daemon=True,
         )
         thread.start()
@@ -337,7 +349,7 @@ class App(ctk.CTk):
             self._cancel_event.set()
             self._log("Cancelling... (finishing current step)")
 
-    def _run_download(self, artists, output_dir, limit, excluded, remove_headers, sleep_time):
+    def _run_download(self, artists, output_dir, limit, excluded, remove_headers, sleep_time, skip_existing):
         import genius_lyrics_downloader as engine
 
         old_stdout = sys.stdout
@@ -349,6 +361,7 @@ class App(ctk.CTk):
                 excluded_terms=excluded,
                 remove_section_headers=remove_headers,
                 sleep_time=sleep_time,
+                skip_existing=skip_existing,
             )
             if len(artists) == 1:
                 engine.download_and_convert(artists[0], output_dir, **kwargs)

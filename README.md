@@ -1,16 +1,20 @@
 # Genius Lyrics Downloader for Obsidian
 
-A Python script that bulk-downloads song lyrics from Genius.com and saves them as organized markdown files with proper metadata for use in Obsidian vaults.
+A Python tool with a dark-themed GUI that bulk-downloads song lyrics from Genius.com and saves them as organized markdown files with rich metadata for use in Obsidian vaults.
 
 ## Features
 
-- 📁 **Album-based organization** - Groups songs by album into single markdown files
-- 🎵 **YAML frontmatter** - Includes metadata (artist, album, release date, year, album art)
-- 🔄 **Automatic retry logic** - Handles API timeouts and connection issues with exponential backoff
-- 🚫 **Smart filtering** - Excludes remixes, live versions, edits, and other variations
-- 🎨 **Section headers** - Preserves song structure markers like [Chorus], [Verse], etc.
-- 💾 **Windows-safe filenames** - Sanitizes special characters for cross-platform compatibility
-- 📊 **Bulk download** - Process multiple artists in a single run
+- **Album-based organization** - Groups songs by album into single markdown files
+- **Singles handling** - Songs without an album are collected into a dedicated `Singles.md` file with automatic de-duplication
+- **YAML frontmatter** - Includes metadata (artist, album, release date, year, album art)
+- **Enhanced credits** - Producer, songwriter, and featured artist information per song
+- **Pageview stats** - Genius popularity counts included per song
+- **Incremental updates** - Skips already-downloaded albums so re-runs only fetch new content
+- **Cancellable downloads** - Cancel button stops the process cleanly between songs
+- **Smart filtering** - Excludes remixes, live versions, edits, and other variations (configurable)
+- **Section headers** - Preserves song structure markers like [Chorus], [Verse], etc. (toggleable)
+- **Windows-safe filenames** - Sanitizes special characters for cross-platform compatibility
+- **Bulk download** - Process multiple artists in a single run
 
 ## Installation
 
@@ -21,9 +25,10 @@ A Python script that bulk-downloads song lyrics from Genius.com and saves them a
 
 ### Setup
 
-1. **Install the required library:**
+1. **Clone the repo and install dependencies:**
+
    ```bash
-   pip install lyricsgenius
+   pip install -r requirements.txt
    ```
 
 2. **Get your Genius API token:**
@@ -32,51 +37,36 @@ A Python script that bulk-downloads song lyrics from Genius.com and saves them a
    - Create a new API client
    - Copy your "Client Access Token"
 
-3. **Configure the script:**
-   - Open `genius_lyrics_downloader.py`
-   - Replace the `GENIUS_TOKEN` value with your token:
-     ```python
-     GENIUS_TOKEN = "your_token_here"
-     ```
+3. **Configure your `.env` file:**
+
+   Copy `.env.example` to `.env` and fill in your token:
+
+   ```
+   GENIUS_TOKEN=your_token_here
+   OUTPUT_DIR=C:\path\to\your\obsidian\vault
+   ```
 
 ## Usage
 
-### Basic Usage
-
-Download a single artist's discography:
-
-```python
-download_and_convert("Portugal. The Man", test_limit=0)
-```
-
-### Test Mode
-
-Download only a few songs to test:
-
-```python
-download_and_convert("Glass Animals", test_limit=10)
-```
-
-### Bulk Download
-
-Download multiple artists:
-
-```python
-artists_list = [
-    "Portugal. The Man",
-    "Alt-J",
-    "Glass Animals"
-]
-download_multiple_artists(artists_list, test_limit=0)
-```
-
-### Running the Script
+Launch the GUI:
 
 ```bash
 python genius_lyrics_downloader.py
 ```
 
-Files will be saved in a folder named after the artist in your current directory.
+Or directly:
+
+```bash
+python gui.py
+```
+
+The interface lets you:
+
+1. Set or browse for an **output directory** (defaults to `OUTPUT_DIR` from `.env`)
+2. Enter one or more **artist names** (one per line)
+3. Set a **song limit** (0 = full discography)
+4. Expand **Settings** to adjust excluded terms, toggle section headers, or change API delay
+5. Click **Download** to start, or **Cancel** to abort mid-run
 
 ## Output Structure
 
@@ -85,7 +75,8 @@ Files will be saved in a folder named after the artist in your current directory
 ├── 2006 - Waiter "You Vultures!".md
 ├── 2007 - Church Mouth.md
 ├── 2008 - Censored Colors.md
-└── 2017 - Woodstock.md
+├── 2017 - Woodstock.md
+└── Singles.md
 ```
 
 ### Example File Format
@@ -103,92 +94,79 @@ album_art: https://images.genius.com/...
 
 # Feel It Still
 
+**Featuring:** John Gourley | **Produced by:** John Hill | **Written by:** John Gourley, Zach Carothers | **Views:** 5,432,100
+
 [Verse 1]
 Can't keep my hands to myself
 Think I'll dust 'em off, put 'em back up on the shelf
-
-[Chorus]
 ...
 
 ---
+```
 
-# Live in the Moment
+**Singles file:** `Singles.md`
+
+```markdown
+---
+artist: Portugal. The Man
+album: Singles
+type: singles
+---
+
+# Some Unreleased Track
+
+**Written by:** John Gourley | **Views:** 12,300
 
 [Verse 1]
 ...
+
+---
 ```
 
 ## Configuration
 
-You can customize the script behavior by modifying these settings:
+All settings are managed via the `.env` file and the GUI Settings panel.
 
-```python
-genius.sleep_time = 3.0          # Seconds between API requests
-genius.timeout = 20              # Request timeout in seconds
-genius.retries = 3               # Number of retries for failed requests
-genius.excluded_terms = [        # Filter out these song types
-    "Remix", "Live", "Edit",
-    "Acoustic", "Instrumental",
-    "Version", "Extended",
-    "Mix", "Stripped", "Spotify"
-]
-genius.remove_section_headers = False  # Keep [Chorus], [Verse] markers
-```
+### `.env` file
+
+| Variable | Description | Default |
+|---|---|---|
+| `GENIUS_TOKEN` | Your Genius API access token (required) | - |
+| `OUTPUT_DIR` | Default output directory | Current directory |
+| `EXCLUDED_TERMS` | Comma-separated terms to filter out | `Remix,Live,Edit,Acoustic,...` |
+| `REMOVE_SECTION_HEADERS` | Strip [Chorus]/[Verse] markers | `false` |
+| `SLEEP_TIME` | Seconds between API requests | `3.0` |
+
+### GUI Settings panel
+
+Click **Settings** in the GUI to adjust per-run:
+
+- **Skip existing album files** - Enabled by default for incremental updates. Uncheck to re-download everything.
+- **Excluded terms** - One per line. Songs matching these terms are filtered out.
+- **Remove section headers** - Strip `[Chorus]`, `[Verse]`, etc. from lyrics.
+- **API delay** - Seconds to wait between requests (increase if rate-limited).
 
 ## Troubleshooting
 
 ### Connection Errors
 
 If you get `Remote end closed connection without response`:
-- Try using `test_limit` to download in smaller batches
-- Increase `genius.sleep_time` to reduce API load
+- Try using a song limit to download in smaller batches
+- Increase the API delay in Settings
 - Wait a few minutes and retry
 
 ### Missing Release Dates
 
 Some albums on Genius don't have complete metadata. The script will:
-- Create filenames without year if unavailable (e.g., `Unknown Album.md`)
+- Create filenames without year if unavailable
 - Omit the `release_date` field from YAML if not found
 
 ### Rate Limiting
 
 The script includes built-in rate limiting protection:
-- 3-second delay between song requests
+- Configurable delay between song requests (default 3 seconds)
 - Exponential backoff retry (10s, 20s, 30s)
 - 3 automatic retries on connection failures
-
-## Planned Features (v2.0)
-
-The following improvements are planned for future versions:
-
-### 1. Incremental Updates
-- Skip existing album files to avoid re-downloading
-- `--update` mode to fetch only new releases
-- Smart diff detection for updated lyrics
-
-### 3. Enhanced Metadata
-- Genius popularity/pageview stats
-- Producer and songwriter credits
-- Featured artist information
-- Album type classification (studio, EP, single, compilation)
-- Dataview-friendly tags for Obsidian queries
-
-### 4. Better Singles Handling
-- Dedicated folder for standalone singles
-- De-duplication for songs appearing on multiple albums
-- Compilation album detection
-
-### 6. Configuration File
-- External `config.yaml` for settings
-- Keep API token out of source code
-- Artist-specific configurations
-- Custom excluded terms per artist
-
-### 8. Logging & Reporting
-- Detailed log files with download history
-- Summary reports (X albums, Y songs downloaded)
-- Track missing metadata and failed downloads
-- Export download statistics
 
 ## Contributing
 
@@ -204,6 +182,7 @@ MIT License - feel free to use and modify as needed.
 ## Acknowledgments
 
 - Built with [LyricsGenius](https://github.com/johnwmillr/LyricsGenius) by John W. Miller
+- GUI built with [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter)
 - Lyrics data from [Genius.com](https://genius.com)
 
 ## Disclaimer

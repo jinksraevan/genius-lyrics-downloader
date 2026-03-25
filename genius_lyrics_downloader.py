@@ -140,13 +140,14 @@ def get_album_info(song):
     return album_name, release_date, year, album_art_url
 
 
-def create_song_section(song, artist_name):
+def create_song_section(song, artist_name, metadata=None):
     """
     Create a markdown section for a single song (to be added to an album file).
 
     Args:
         song: Song object from lyricsgenius
         artist_name: Name of the artist
+        metadata: Optional dict with enhanced metadata (featured_artists, producers, writers, pageviews)
 
     Returns:
         Formatted markdown string for the song
@@ -157,12 +158,54 @@ def create_song_section(song, artist_name):
     if not lyrics:
         return ""
 
-    # Create a section for this song
     section = f"# {title}\n\n"
+
+    if metadata:
+        credits_parts = []
+        if metadata.get("featured_artists"):
+            credits_parts.append(f"**Featuring:** {', '.join(metadata['featured_artists'])}")
+        if metadata.get("producers"):
+            credits_parts.append(f"**Produced by:** {', '.join(metadata['producers'])}")
+        if metadata.get("writers"):
+            credits_parts.append(f"**Written by:** {', '.join(metadata['writers'])}")
+        if metadata.get("pageviews"):
+            credits_parts.append(f"**Views:** {metadata['pageviews']:,}")
+
+        if credits_parts:
+            section += " | ".join(credits_parts) + "\n\n"
+
     section += f"{lyrics}\n\n"
     section += "---\n\n"
 
     return section
+
+
+def _get_song_metadata(song):
+    """Extract enhanced metadata from a song object."""
+    song_dict = song.to_dict()
+
+    featured = [a.get("name", "") for a in song_dict.get("featured_artists", []) if a.get("name")]
+    producers = [a.get("name", "") for a in song_dict.get("producer_artists", []) if a.get("name")]
+    writers = [a.get("name", "") for a in song_dict.get("writer_artists", []) if a.get("name")]
+    pageviews = song_dict.get("stats", {}).get("pageviews")
+
+    return {
+        "featured_artists": featured,
+        "producers": producers,
+        "writers": writers,
+        "pageviews": pageviews,
+    }
+
+
+def _build_album_filename(album_name, year):
+    if year:
+        filename = f"{year} - {album_name}.md"
+    else:
+        filename = f"{album_name}.md"
+    return sanitize_filename(filename)
+
+
+SINGLES_ALBUM = "Singles"
 
 
 def download_and_convert(
@@ -174,6 +217,7 @@ def download_and_convert(
     excluded_terms=None,
     remove_section_headers=False,
     sleep_time=3.0,
+    skip_existing=True,
 ):
     """
     Download artist's songs from Genius and save as album-based markdown files.
@@ -187,7 +231,19 @@ def download_and_convert(
         excluded_terms: List of terms to exclude from results
         remove_section_headers: Whether to strip [Chorus]/[Verse] headers
         sleep_time: Seconds to wait between API requests
+        skip_existing: Skip album files that already exist on disk
     """
+    sanitized_artist = sanitize_filename(artist_name)
+    artist_dir = Path(output_dir) / sanitized_artist
+
+    if skip_existing and artist_dir.exists():
+        existing_files = list(artist_dir.glob("*.md"))
+        if existing_files:
+            print(f"\n⏭ Skipping {artist_name} — folder already has {len(existing_files)} album file(s)")
+            print(f"  📁 {artist_dir}")
+            print(f"  (Uncheck 'Skip existing' to re-download)\n")
+            return
+
     genius = _build_genius_client(excluded_terms, remove_section_headers, sleep_time)
 
     print(f"\n{'='*70}")
@@ -224,18 +280,27 @@ def download_and_convert(
     _check_cancel(cancel_event)
 
     albums = defaultdict(list)
+    seen_titles = set()
 
     for song in artist.songs:
+        title = getattr(song, 'title', None) or "Unknown Title"
+
+        if title in seen_titles:
+            continue
+        seen_titles.add(title)
+
         album_name, release_date, year, album_art_url = get_album_info(song)
+
+        if album_name in ("Unknown Album", "", None):
+            album_name = SINGLES_ALBUM
+
         albums[album_name].append({
             'song': song,
             'release_date': release_date,
             'year': year,
-            'album_art_url': album_art_url
+            'album_art_url': album_art_url,
         })
 
-    sanitized_artist = sanitize_filename(artist_name)
-    artist_dir = Path(output_dir) / sanitized_artist
     artist_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"\n📁 Saving to: {artist_dir}\n")
@@ -251,22 +316,21 @@ def download_and_convert(
             release_date = first_song_data['release_date']
             album_art_url = first_song_data['album_art_url']
 
-            if year:
-                filename = f"{year} - {album_name}.md"
-            else:
-                filename = f"{album_name}.md"
+            is_singles = (album_name == SINGLES_ALBUM)
 
-            sanitized_filename = sanitize_filename(filename)
-            file_path = artist_dir / sanitized_filename
+            sanitized_fn = _build_album_filename(album_name, "" if is_singles else year)
+            file_path = artist_dir / sanitized_fn
 
             content = "---\n"
             content += f"artist: {yaml_safe(artist.name)}\n"
             content += f"album: {yaml_safe(album_name)}\n"
+            if is_singles:
+                content += "type: singles\n"
 
-            if release_date:
+            if release_date and not is_singles:
                 content += f"release_date: {release_date}\n"
 
-            if year:
+            if year and not is_singles:
                 content += f"year: {year}\n"
 
             if album_art_url:
@@ -275,7 +339,9 @@ def download_and_convert(
             content += "---\n"
 
             for song_data in songs_data:
-                song_section = create_song_section(song_data['song'], artist.name)
+                song = song_data['song']
+                meta = _get_song_metadata(song)
+                song_section = create_song_section(song, artist.name, metadata=meta)
                 if song_section:
                     content += song_section
 
@@ -283,7 +349,7 @@ def download_and_convert(
                 f.write(content)
 
             successful_albums += 1
-            print(f"✓ {sanitized_filename} ({len(songs_data)} songs)")
+            print(f"✓ {sanitized_fn} ({len(songs_data)} songs)")
 
         except CancelledError:
             raise
@@ -309,6 +375,7 @@ def download_multiple_artists(
     excluded_terms=None,
     remove_section_headers=False,
     sleep_time=3.0,
+    skip_existing=True,
 ):
     """
     Download lyrics for multiple artists.
@@ -321,6 +388,7 @@ def download_multiple_artists(
         excluded_terms: List of terms to exclude from results
         remove_section_headers: Whether to strip [Chorus]/[Verse] headers
         sleep_time: Seconds to wait between API requests
+        skip_existing: Skip album files that already exist on disk
     """
     print(f"\n{'#'*70}")
     print(f"# BULK DOWNLOAD: {len(artists)} artists")
@@ -336,6 +404,7 @@ def download_multiple_artists(
             excluded_terms=excluded_terms,
             remove_section_headers=remove_section_headers,
             sleep_time=sleep_time,
+            skip_existing=skip_existing,
         )
 
         if idx < len(artists):
