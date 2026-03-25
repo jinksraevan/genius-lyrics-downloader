@@ -1,5 +1,6 @@
 # Environment variables - never commit your secrets
 .env
+.cursorignore
 
 # Python
 __pycache__/
