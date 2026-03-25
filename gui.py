@@ -12,6 +12,8 @@ load_dotenv()
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
+DEFAULT_EXCLUDED = "Remix,Live,Edit,Acoustic,Instrumental,Version,Extended,Mix,Stripped,Spotify,Rework"
+
 
 class _StreamToLog:
     """Redirects print() output from the download engine into the GUI log box."""
@@ -38,9 +40,12 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("Genius Lyrics Downloader")
-        self.geometry("680x620")
-        self.minsize(560, 520)
+        self.geometry("700x720")
+        self.minsize(580, 600)
         self.resizable(True, True)
+
+        self._cancel_event = None
+        self._settings_visible = False
 
         self._build_ui()
 
@@ -50,31 +55,33 @@ class App(ctk.CTk):
 
     def _build_ui(self):
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(5, weight=1)  # log area expands
 
-        # Title
-        title = ctk.CTkLabel(
+        row = 0
+
+        # -- Title ---------------------------------------------------
+        ctk.CTkLabel(
             self,
             text="Genius Lyrics Downloader",
             font=ctk.CTkFont(size=20, weight="bold"),
-        )
-        title.grid(row=0, column=0, padx=24, pady=(20, 4), sticky="w")
+        ).grid(row=row, column=0, padx=24, pady=(20, 4), sticky="w")
+        row += 1
 
-        subtitle = ctk.CTkLabel(
+        ctk.CTkLabel(
             self,
             text="Download lyrics from Genius and save them as Obsidian markdown files.",
             font=ctk.CTkFont(size=12),
             text_color="gray",
-        )
-        subtitle.grid(row=1, column=0, padx=24, pady=(0, 16), sticky="w")
+        ).grid(row=row, column=0, padx=24, pady=(0, 16), sticky="w")
+        row += 1
 
-        # Output directory
+        # -- Output directory ----------------------------------------
         dir_frame = ctk.CTkFrame(self, fg_color="transparent")
-        dir_frame.grid(row=2, column=0, padx=24, pady=(0, 12), sticky="ew")
+        dir_frame.grid(row=row, column=0, padx=24, pady=(0, 12), sticky="ew")
         dir_frame.grid_columnconfigure(0, weight=1)
+        row += 1
 
         ctk.CTkLabel(dir_frame, text="Output Directory", font=ctk.CTkFont(weight="bold")).grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 4)
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 4),
         )
 
         default_dir = os.getenv("OUTPUT_DIR") or str(Path.home())
@@ -83,94 +90,179 @@ class App(ctk.CTk):
         self.entry_dir.insert(0, default_dir)
 
         ctk.CTkButton(dir_frame, text="Browse", width=90, command=self._browse_dir).grid(
-            row=1, column=1
+            row=1, column=1,
         )
 
-        # Artists
+        # -- Artists -------------------------------------------------
         artists_frame = ctk.CTkFrame(self, fg_color="transparent")
-        artists_frame.grid(row=3, column=0, padx=24, pady=(0, 12), sticky="ew")
+        artists_frame.grid(row=row, column=0, padx=24, pady=(0, 12), sticky="ew")
         artists_frame.grid_columnconfigure(0, weight=1)
+        row += 1
 
-        ctk.CTkLabel(
-            artists_frame,
-            text="Artists",
-            font=ctk.CTkFont(weight="bold"),
-        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(artists_frame, text="Artists", font=ctk.CTkFont(weight="bold")).grid(
+            row=0, column=0, sticky="w",
+        )
+        ctk.CTkLabel(artists_frame, text="One per line", font=ctk.CTkFont(size=11), text_color="gray").grid(
+            row=0, column=1, sticky="e",
+        )
 
-        ctk.CTkLabel(
-            artists_frame,
-            text="One per line",
-            font=ctk.CTkFont(size=11),
-            text_color="gray",
-        ).grid(row=0, column=1, sticky="e")
-
-        self.textbox_artists = ctk.CTkTextbox(artists_frame, height=110, wrap="none")
+        self.textbox_artists = ctk.CTkTextbox(artists_frame, height=100, wrap="none")
         self.textbox_artists.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
-        # Song limit
+        # -- Song limit ----------------------------------------------
         limit_frame = ctk.CTkFrame(self, fg_color="transparent")
-        limit_frame.grid(row=4, column=0, padx=24, pady=(0, 12), sticky="ew")
-        limit_frame.grid_columnconfigure(1, weight=0)
+        limit_frame.grid(row=row, column=0, padx=24, pady=(0, 8), sticky="ew")
+        row += 1
 
         ctk.CTkLabel(limit_frame, text="Max songs per artist", font=ctk.CTkFont(weight="bold")).grid(
-            row=0, column=0, sticky="w"
+            row=0, column=0, sticky="w",
         )
-
         self.entry_limit = ctk.CTkEntry(limit_frame, width=64, placeholder_text="0")
         self.entry_limit.grid(row=0, column=1, padx=(12, 8))
         self.entry_limit.insert(0, "0")
+        ctk.CTkLabel(limit_frame, text="(0 = full discography)", font=ctk.CTkFont(size=11), text_color="gray").grid(
+            row=0, column=2, sticky="w",
+        )
 
-        ctk.CTkLabel(
-            limit_frame,
-            text="(0 = full discography)",
-            font=ctk.CTkFont(size=11),
-            text_color="gray",
-        ).grid(row=0, column=2, sticky="w")
-
-        # Download button
-        self.btn_download = ctk.CTkButton(
+        # -- Settings toggle -----------------------------------------
+        self._settings_row = row
+        self.btn_settings_toggle = ctk.CTkButton(
             self,
+            text="▸ Settings",
+            font=ctk.CTkFont(size=13),
+            fg_color="transparent",
+            text_color="gray",
+            hover=False,
+            anchor="w",
+            command=self._toggle_settings,
+        )
+        self.btn_settings_toggle.grid(row=row, column=0, padx=24, pady=(0, 0), sticky="w")
+        row += 1
+
+        # -- Settings panel (hidden by default) ----------------------
+        self.settings_frame = ctk.CTkFrame(self)
+        self._settings_content_row = row
+        row += 1
+        self._build_settings_panel()
+
+        # -- Buttons -------------------------------------------------
+        btn_frame = ctk.CTkFrame(self, fg_color="transparent")
+        btn_frame.grid(row=row, column=0, padx=24, pady=(8, 12), sticky="ew")
+        btn_frame.grid_columnconfigure(0, weight=1)
+        btn_frame.grid_columnconfigure(1, weight=1)
+        self._btn_row = row
+        row += 1
+
+        self.btn_download = ctk.CTkButton(
+            btn_frame,
             text="Download",
             height=40,
             font=ctk.CTkFont(size=14, weight="bold"),
             command=self._start_download,
         )
-        self.btn_download.grid(row=5, column=0, padx=24, pady=(0, 12), sticky="ew")
+        self.btn_download.grid(row=0, column=0, columnspan=2, sticky="ew")
 
-        # Log
+        self.btn_cancel = ctk.CTkButton(
+            btn_frame,
+            text="Cancel",
+            height=40,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="#b33",
+            hover_color="#922",
+            command=self._cancel_download,
+        )
+
+        # -- Log -----------------------------------------------------
         log_frame = ctk.CTkFrame(self, fg_color="transparent")
-        log_frame.grid(row=6, column=0, padx=24, pady=(0, 20), sticky="nsew")
+        log_frame.grid(row=row, column=0, padx=24, pady=(0, 20), sticky="nsew")
         log_frame.grid_columnconfigure(0, weight=1)
         log_frame.grid_rowconfigure(1, weight=1)
-        self.grid_rowconfigure(6, weight=1)
+        self.grid_rowconfigure(row, weight=1)
+        row += 1
 
         log_header = ctk.CTkFrame(log_frame, fg_color="transparent")
         log_header.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         log_header.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(log_header, text="Log", font=ctk.CTkFont(weight="bold")).grid(
-            row=0, column=0, sticky="w"
+            row=0, column=0, sticky="w",
         )
-
-        self.btn_clear = ctk.CTkButton(
-            log_header,
-            text="Clear",
-            width=60,
-            height=24,
-            fg_color="transparent",
-            border_width=1,
-            font=ctk.CTkFont(size=11),
-            command=self._clear_log,
-        )
-        self.btn_clear.grid(row=0, column=1, sticky="e")
+        ctk.CTkButton(
+            log_header, text="Clear", width=60, height=24,
+            fg_color="transparent", border_width=1,
+            font=ctk.CTkFont(size=11), command=self._clear_log,
+        ).grid(row=0, column=1, sticky="e")
 
         self.log_box = ctk.CTkTextbox(
-            log_frame,
-            state="disabled",
-            wrap="none",
+            log_frame, state="disabled", wrap="none",
             font=ctk.CTkFont(family="Consolas", size=11),
         )
         self.log_box.grid(row=1, column=0, sticky="nsew")
+
+    def _build_settings_panel(self):
+        self.settings_frame.grid_columnconfigure(0, weight=1)
+
+        # Excluded terms
+        ctk.CTkLabel(self.settings_frame, text="Excluded Terms", font=ctk.CTkFont(weight="bold")).grid(
+            row=0, column=0, sticky="w", padx=12, pady=(12, 0),
+        )
+        ctk.CTkLabel(
+            self.settings_frame, text="One per line",
+            font=ctk.CTkFont(size=11), text_color="gray",
+        ).grid(row=0, column=1, sticky="e", padx=12, pady=(12, 0))
+
+        env_terms = os.getenv("EXCLUDED_TERMS", DEFAULT_EXCLUDED)
+        terms_list = [t.strip() for t in env_terms.split(",") if t.strip()]
+
+        self.textbox_excluded = ctk.CTkTextbox(self.settings_frame, height=90, wrap="none")
+        self.textbox_excluded.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(4, 8))
+        self.textbox_excluded.insert("1.0", "\n".join(terms_list))
+
+        # Bottom options row
+        opts = ctk.CTkFrame(self.settings_frame, fg_color="transparent")
+        opts.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
+
+        # Remove section headers checkbox
+        env_remove = os.getenv("REMOVE_SECTION_HEADERS", "false").lower() == "true"
+        self.var_remove_headers = ctk.BooleanVar(value=env_remove)
+        ctk.CTkCheckBox(
+            opts,
+            text="Remove section headers ([Chorus], [Verse], ...)",
+            variable=self.var_remove_headers,
+            font=ctk.CTkFont(size=12),
+        ).grid(row=0, column=0, sticky="w")
+
+        # API delay
+        delay_frame = ctk.CTkFrame(opts, fg_color="transparent")
+        delay_frame.grid(row=1, column=0, sticky="w", pady=(8, 0))
+
+        ctk.CTkLabel(delay_frame, text="API delay", font=ctk.CTkFont(size=12)).grid(row=0, column=0, sticky="w")
+
+        env_sleep = os.getenv("SLEEP_TIME", "3.0")
+        self.entry_sleep = ctk.CTkEntry(delay_frame, width=50, placeholder_text="3.0")
+        self.entry_sleep.grid(row=0, column=1, padx=(8, 4))
+        self.entry_sleep.insert(0, env_sleep)
+
+        ctk.CTkLabel(delay_frame, text="seconds between requests", font=ctk.CTkFont(size=11), text_color="gray").grid(
+            row=0, column=2, sticky="w",
+        )
+
+    # ------------------------------------------------------------------
+    # Settings toggle
+    # ------------------------------------------------------------------
+
+    def _toggle_settings(self):
+        if self._settings_visible:
+            self.settings_frame.grid_forget()
+            self.btn_settings_toggle.configure(text="▸ Settings")
+            self._settings_visible = False
+        else:
+            self.settings_frame.grid(
+                row=self._settings_content_row, column=0,
+                padx=24, pady=(0, 8), sticky="ew",
+            )
+            self.btn_settings_toggle.configure(text="▾ Settings")
+            self._settings_visible = True
 
     # ------------------------------------------------------------------
     # Event handlers
@@ -184,6 +276,22 @@ class App(ctk.CTk):
         if folder:
             self.entry_dir.delete(0, "end")
             self.entry_dir.insert(0, folder)
+
+    def _read_settings(self):
+        raw_terms = self.textbox_excluded.get("1.0", "end").strip()
+        excluded = [t.strip() for t in raw_terms.splitlines() if t.strip()]
+
+        remove_headers = self.var_remove_headers.get()
+
+        raw_sleep = self.entry_sleep.get().strip()
+        try:
+            sleep_time = float(raw_sleep) if raw_sleep else 3.0
+            if sleep_time < 0:
+                sleep_time = 3.0
+        except ValueError:
+            sleep_time = 3.0
+
+        return excluded, remove_headers, sleep_time
 
     def _start_download(self):
         output_dir = self.entry_dir.get().strip()
@@ -206,31 +314,48 @@ class App(ctk.CTk):
             self._log("ERROR: Song limit must be a number. Defaulting to 0.")
             limit = 0
 
+        excluded, remove_headers, sleep_time = self._read_settings()
+
         limit_display = "full discography" if limit == 0 else f"{limit} songs"
         self._log(f"Artists : {', '.join(artists)}")
         self._log(f"Output  : {output_dir}")
         self._log(f"Limit   : {limit_display}")
         self._log("-" * 50)
 
-        self.btn_download.configure(state="disabled", text="Downloading...")
+        self._cancel_event = threading.Event()
+        self._show_cancel_button()
 
         thread = threading.Thread(
             target=self._run_download,
-            args=(artists, output_dir, limit),
+            args=(artists, output_dir, limit, excluded, remove_headers, sleep_time),
             daemon=True,
         )
         thread.start()
 
-    def _run_download(self, artists, output_dir, limit):
+    def _cancel_download(self):
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+            self._log("Cancelling... (finishing current step)")
+
+    def _run_download(self, artists, output_dir, limit, excluded, remove_headers, sleep_time):
         import genius_lyrics_downloader as engine
 
         old_stdout = sys.stdout
         sys.stdout = _StreamToLog(self._log)
         try:
+            kwargs = dict(
+                test_limit=limit,
+                cancel_event=self._cancel_event,
+                excluded_terms=excluded,
+                remove_section_headers=remove_headers,
+                sleep_time=sleep_time,
+            )
             if len(artists) == 1:
-                engine.download_and_convert(artists[0], output_dir, test_limit=limit)
+                engine.download_and_convert(artists[0], output_dir, **kwargs)
             else:
-                engine.download_multiple_artists(artists, output_dir, test_limit=limit)
+                engine.download_multiple_artists(artists, output_dir, **kwargs)
+        except engine.CancelledError:
+            self._log("Download cancelled.")
         except Exception as e:
             self._log(f"ERROR: {e}")
         finally:
@@ -238,9 +363,18 @@ class App(ctk.CTk):
             self.after(0, self._on_download_done)
 
     def _on_download_done(self):
-        self.btn_download.configure(state="normal", text="Download")
+        self._cancel_event = None
+        self._show_download_button()
         self._log("=" * 50)
         self._log("Done.")
+
+    def _show_cancel_button(self):
+        self.btn_download.grid_forget()
+        self.btn_cancel.grid(row=0, column=0, columnspan=2, sticky="ew")
+
+    def _show_download_button(self):
+        self.btn_cancel.grid_forget()
+        self.btn_download.grid(row=0, column=0, columnspan=2, sticky="ew")
 
     def _log(self, text):
         """Append a line to the log box (thread-safe)."""

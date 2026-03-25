@@ -2,6 +2,7 @@ import lyricsgenius
 import os
 import re
 import time
+import threading
 from pathlib import Path
 from collections import defaultdict
 from dotenv import load_dotenv
@@ -12,13 +13,41 @@ GENIUS_TOKEN = os.getenv("GENIUS_TOKEN")
 if not GENIUS_TOKEN:
     raise ValueError("GENIUS_TOKEN is not set. Add it to your .env file.")
 
-# Initialize Genius client
-genius = lyricsgenius.Genius(GENIUS_TOKEN)
-genius.sleep_time = 3.0  # Wait 3 seconds between requests to avoid rate limiting
-genius.timeout = 20  # Increase timeout to 20 seconds (default is 5)
-genius.retries = 3  # Retry failed requests 3 times
-genius.excluded_terms = ["Remix", "Live", "Edit", "Acoustic", "Instrumental", "Version", "Extended", "Mix", "Stripped", "Spotify", "Rework"]
-genius.remove_section_headers = False  # Keep section headers like [Chorus], [Verse], etc.
+DEFAULT_EXCLUDED_TERMS = [
+    "Remix", "Live", "Edit", "Acoustic", "Instrumental",
+    "Version", "Extended", "Mix", "Stripped", "Spotify", "Rework",
+]
+
+
+class CancelledError(Exception):
+    pass
+
+
+def _check_cancel(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("Download cancelled by user.")
+
+
+def _cancellable_sleep(seconds, cancel_event):
+    """Sleep in small increments so cancellation is responsive."""
+    if cancel_event is None:
+        time.sleep(seconds)
+        return
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if cancel_event.is_set():
+            raise CancelledError("Download cancelled by user.")
+        time.sleep(min(0.25, end - time.monotonic()))
+
+
+def _build_genius_client(excluded_terms=None, remove_section_headers=False, sleep_time=3.0):
+    genius = lyricsgenius.Genius(GENIUS_TOKEN)
+    genius.sleep_time = sleep_time
+    genius.timeout = 20
+    genius.retries = 3
+    genius.excluded_terms = excluded_terms if excluded_terms is not None else list(DEFAULT_EXCLUDED_TERMS)
+    genius.remove_section_headers = remove_section_headers
+    return genius
 
 
 def yaml_safe(value):
@@ -136,7 +165,16 @@ def create_song_section(song, artist_name):
     return section
 
 
-def download_and_convert(artist_name, output_dir, test_limit=0, max_retries=3):
+def download_and_convert(
+    artist_name,
+    output_dir,
+    test_limit=0,
+    max_retries=3,
+    cancel_event=None,
+    excluded_terms=None,
+    remove_section_headers=False,
+    sleep_time=3.0,
+):
     """
     Download artist's songs from Genius and save as album-based markdown files.
 
@@ -145,25 +183,35 @@ def download_and_convert(artist_name, output_dir, test_limit=0, max_retries=3):
         output_dir: Directory where the artist folder will be created
         test_limit: Number of songs to download (0 = all songs)
         max_retries: Number of times to retry on timeout (default: 3)
+        cancel_event: threading.Event that, when set, aborts the download
+        excluded_terms: List of terms to exclude from results
+        remove_section_headers: Whether to strip [Chorus]/[Verse] headers
+        sleep_time: Seconds to wait between API requests
     """
+    genius = _build_genius_client(excluded_terms, remove_section_headers, sleep_time)
+
     print(f"\n{'='*70}")
     print(f"Starting download for: {artist_name}")
     print(f"Limit: {'All songs' if test_limit == 0 else f'{test_limit} songs'}")
     print(f"{'='*70}\n")
 
-    # Search for artist with retry logic
+    _check_cancel(cancel_event)
+
     artist = None
     for attempt in range(max_retries):
         try:
+            _check_cancel(cancel_event)
             max_songs = test_limit if test_limit > 0 else None
             artist = genius.search_artist(artist_name, max_songs=max_songs, sort="title")
-            break  # Success, exit retry loop
+            break
+        except CancelledError:
+            raise
         except Exception as e:
             if attempt < max_retries - 1:
-                wait_time = 10 * (attempt + 1)  # Exponential backoff: 10s, 20s, 30s...
+                wait_time = 10 * (attempt + 1)
                 print(f"\n⚠️  Attempt {attempt + 1} failed: {e}")
                 print(f"Retrying in {wait_time} seconds... ({max_retries - attempt - 1} attempts remaining)")
-                time.sleep(wait_time)
+                _cancellable_sleep(wait_time, cancel_event)
             else:
                 print(f"\n❌ Error searching for artist '{artist_name}' after {max_retries} attempts: {e}")
                 print(f"Suggestion: Try limiting the number of songs with test_limit parameter (e.g., test_limit=50)")
@@ -173,7 +221,8 @@ def download_and_convert(artist_name, output_dir, test_limit=0, max_retries=3):
         print(f"\n❌ Artist '{artist_name}' not found on Genius.")
         return
 
-    # Group songs by album
+    _check_cancel(cancel_event)
+
     albums = defaultdict(list)
 
     for song in artist.songs:
@@ -185,26 +234,23 @@ def download_and_convert(artist_name, output_dir, test_limit=0, max_retries=3):
             'album_art_url': album_art_url
         })
 
-    # Create artist directory inside the chosen output directory
     sanitized_artist = sanitize_filename(artist_name)
     artist_dir = Path(output_dir) / sanitized_artist
     artist_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"\n📁 Saving to: {artist_dir}\n")
 
-    # Create one file per album
     successful_albums = 0
     failed_albums = 0
 
     for album_name, songs_data in albums.items():
+        _check_cancel(cancel_event)
         try:
-            # Get metadata from first song in album
             first_song_data = songs_data[0]
             year = first_song_data['year']
             release_date = first_song_data['release_date']
             album_art_url = first_song_data['album_art_url']
 
-            # Create filename: [Year] - [Album Name].md
             if year:
                 filename = f"{year} - {album_name}.md"
             else:
@@ -213,7 +259,6 @@ def download_and_convert(artist_name, output_dir, test_limit=0, max_retries=3):
             sanitized_filename = sanitize_filename(filename)
             file_path = artist_dir / sanitized_filename
 
-            # Build the markdown file content
             content = "---\n"
             content += f"artist: {yaml_safe(artist.name)}\n"
             content += f"album: {yaml_safe(album_name)}\n"
@@ -229,25 +274,24 @@ def download_and_convert(artist_name, output_dir, test_limit=0, max_retries=3):
 
             content += "---\n"
 
-            # Add each song to the file
             for song_data in songs_data:
                 song_section = create_song_section(song_data['song'], artist.name)
                 if song_section:
                     content += song_section
 
-            # Write to file
             with open(file_path, 'w', encoding='utf-8') as f:
                 f.write(content)
 
             successful_albums += 1
             print(f"✓ {sanitized_filename} ({len(songs_data)} songs)")
 
+        except CancelledError:
+            raise
         except Exception as e:
             failed_albums += 1
             print(f"❌ Failed: {album_name} - Error: {e}")
             continue
 
-    # Summary
     print(f"\n{'='*70}")
     print(f"Download Complete!")
     print(f"✓ Albums created: {successful_albums}")
@@ -257,7 +301,15 @@ def download_and_convert(artist_name, output_dir, test_limit=0, max_retries=3):
     print(f"{'='*70}\n")
 
 
-def download_multiple_artists(artists, output_dir, test_limit=0):
+def download_multiple_artists(
+    artists,
+    output_dir,
+    test_limit=0,
+    cancel_event=None,
+    excluded_terms=None,
+    remove_section_headers=False,
+    sleep_time=3.0,
+):
     """
     Download lyrics for multiple artists.
 
@@ -265,18 +317,29 @@ def download_multiple_artists(artists, output_dir, test_limit=0):
         artists: List of artist names
         output_dir: Directory where artist folders will be created
         test_limit: Number of songs per artist (0 = all songs)
+        cancel_event: threading.Event that, when set, aborts the download
+        excluded_terms: List of terms to exclude from results
+        remove_section_headers: Whether to strip [Chorus]/[Verse] headers
+        sleep_time: Seconds to wait between API requests
     """
     print(f"\n{'#'*70}")
     print(f"# BULK DOWNLOAD: {len(artists)} artists")
     print(f"{'#'*70}")
 
     for idx, artist in enumerate(artists, 1):
+        _check_cancel(cancel_event)
         print(f"\n[Artist {idx}/{len(artists)}]")
-        download_and_convert(artist, output_dir, test_limit=test_limit)
+        download_and_convert(
+            artist, output_dir,
+            test_limit=test_limit,
+            cancel_event=cancel_event,
+            excluded_terms=excluded_terms,
+            remove_section_headers=remove_section_headers,
+            sleep_time=sleep_time,
+        )
 
-        # Add a small delay between artists to be respectful to the API
         if idx < len(artists):
-            time.sleep(3)
+            _cancellable_sleep(3, cancel_event)
 
     print(f"\n{'#'*70}")
     print(f"# ALL DOWNLOADS COMPLETE!")
