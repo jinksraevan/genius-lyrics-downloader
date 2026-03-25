@@ -11,6 +11,8 @@ A Python tool with a dark-themed GUI that bulk-downloads song lyrics from Genius
 - **Pageview stats** - Genius popularity counts included per song
 - **Incremental updates** - Skips already-downloaded albums so re-runs only fetch new content
 - **Cancellable downloads** - Cancel button stops the process cleanly between songs
+- **Live progress** - Shows `[1/47]` per-song progress during downloads
+- **Lyrics cleanup** - Strips trailing Genius artifacts (`Embed`, `You might also like`)
 - **Smart filtering** - Excludes remixes, live versions, edits, and other variations (configurable)
 - **Section headers** - Preserves song structure markers like [Chorus], [Verse], etc. (toggleable)
 - **Windows-safe filenames** - Sanitizes special characters for cross-platform compatibility

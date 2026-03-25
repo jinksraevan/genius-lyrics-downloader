@@ -65,136 +65,30 @@ def yaml_safe(value):
 def sanitize_filename(filename):
     """
     Remove or replace characters that are invalid for Windows/Obsidian filenames.
-
-    Args:
-        filename: The original filename string
-
-    Returns:
-        A sanitized filename safe for Windows filesystems
     """
-    # Invalid characters for Windows: < > : " / \ | ? *
     invalid_chars = r'[<>:"/\\|?*]'
-
-    # Replace invalid characters with blank
     sanitized = re.sub(invalid_chars, '', filename)
-
-    # Remove leading/trailing spaces and periods (Windows doesn't like these)
     sanitized = sanitized.strip('. ')
-
-    # Replace multiple consecutive underscores with a single one
     sanitized = re.sub(r'_+', '_', sanitized)
-
-    # Ensure the filename isn't empty
     if not sanitized:
         sanitized = "untitled"
-
     return sanitized
 
 
 def extract_year_from_date(date_str):
-    """
-    Extract year from date string (format: YYYY-MM-DD or just YYYY).
-
-    Args:
-        date_str: Date string from Genius API
-
-    Returns:
-        Year as string, or empty string if not found
-    """
     if not date_str:
         return ""
-
-    # Try to extract year (first 4 digits)
     match = re.match(r'(\d{4})', str(date_str))
-    if match:
-        return match.group(1)
-
-    return ""
+    return match.group(1) if match else ""
 
 
-def get_album_info(song):
-    """
-    Extract album information from a song object.
-
-    Args:
-        song: Song object from lyricsgenius
-
-    Returns:
-        Tuple of (album_name, release_date, year, album_art_url)
-    """
-    album = getattr(song, 'album', None)
-
-    if album and isinstance(album, dict):
-        album_name = album.get('name', 'Unknown Album')
-        album_art_url = album.get('cover_art_url', '')
-    else:
-        album_name = str(album) if album else 'Unknown Album'
-        album_art_url = ''
-
-    # Get release_date from the Song's internal dict (it's in yyyy-mm-dd format)
-    # We need to use to_dict() because release_date is not exposed as a direct attribute
-    song_dict = song.to_dict()
-    release_date = song_dict.get('release_date', '') or ''
-    year = extract_year_from_date(release_date) if release_date else ''
-
-    return album_name, release_date, year, album_art_url
-
-
-def create_song_section(song, artist_name, metadata=None):
-    """
-    Create a markdown section for a single song (to be added to an album file).
-
-    Args:
-        song: Song object from lyricsgenius
-        artist_name: Name of the artist
-        metadata: Optional dict with enhanced metadata (featured_artists, producers, writers, pageviews)
-
-    Returns:
-        Formatted markdown string for the song
-    """
-    title = getattr(song, 'title', None) or "Unknown Title"
-    lyrics = getattr(song, 'lyrics', None)
-
-    if not lyrics:
-        return ""
-
-    section = f"# {title}\n\n"
-
-    if metadata:
-        credits_parts = []
-        if metadata.get("featured_artists"):
-            credits_parts.append(f"**Featuring:** {', '.join(metadata['featured_artists'])}")
-        if metadata.get("producers"):
-            credits_parts.append(f"**Produced by:** {', '.join(metadata['producers'])}")
-        if metadata.get("writers"):
-            credits_parts.append(f"**Written by:** {', '.join(metadata['writers'])}")
-        if metadata.get("pageviews"):
-            credits_parts.append(f"**Views:** {metadata['pageviews']:,}")
-
-        if credits_parts:
-            section += " | ".join(credits_parts) + "\n\n"
-
-    section += f"{lyrics}\n\n"
-    section += "---\n\n"
-
-    return section
-
-
-def _get_song_metadata(song):
-    """Extract enhanced metadata from a song object."""
-    song_dict = song.to_dict()
-
-    featured = [a.get("name", "") for a in song_dict.get("featured_artists", []) if a.get("name")]
-    producers = [a.get("name", "") for a in song_dict.get("producer_artists", []) if a.get("name")]
-    writers = [a.get("name", "") for a in song_dict.get("writer_artists", []) if a.get("name")]
-    pageviews = song_dict.get("stats", {}).get("pageviews")
-
-    return {
-        "featured_artists": featured,
-        "producers": producers,
-        "writers": writers,
-        "pageviews": pageviews,
-    }
+def _clean_lyrics(text):
+    """Strip trailing Genius artifacts like '123Embed' or 'You might also like'."""
+    if not text:
+        return text
+    text = re.sub(r'\d*Embed$', '', text.rstrip())
+    text = re.sub(r'You might also like', '', text)
+    return text.rstrip()
 
 
 def _build_album_filename(album_name, year):
@@ -207,6 +101,127 @@ def _build_album_filename(album_name, year):
 
 SINGLES_ALBUM = "Singles"
 
+
+# ------------------------------------------------------------------
+# Low-level Genius API helpers (replace genius.search_artist)
+# ------------------------------------------------------------------
+
+def _find_artist(genius, artist_name, cancel_event=None):
+    """Search Genius and return (artist_id, display_name) for the best match."""
+    _check_cancel(cancel_event)
+    response = genius.search(artist_name)
+    hits = response.get('hits', [])
+
+    for hit in hits:
+        result = hit.get('result', {})
+        primary = result.get('primary_artist', {})
+        if primary.get('name', '').lower() == artist_name.lower():
+            return primary['id'], primary['name']
+
+    if hits:
+        primary = hits[0]['result']['primary_artist']
+        return primary['id'], primary['name']
+
+    return None, None
+
+
+def _fetch_song_list(genius, artist_id, test_limit=0, cancel_event=None):
+    """Get all song metadata for an artist (no lyrics — fast, paginated)."""
+    songs = []
+    page = 1
+    while page is not None:
+        _check_cancel(cancel_event)
+        response = genius.artist_songs(artist_id, sort='title', per_page=50, page=page)
+        batch = response.get('songs', [])
+        if not batch:
+            break
+        songs.extend(batch)
+        page = response.get('next_page')
+        if test_limit > 0 and len(songs) >= test_limit:
+            songs = songs[:test_limit]
+            break
+    return songs
+
+
+def _fetch_full_song(genius, song_meta, remove_section_headers=False):
+    """Fetch full metadata + lyrics for a single song. Returns a dict or None."""
+    song_id = song_meta['id']
+    song_url = song_meta.get('url', '')
+    title = song_meta.get('title', 'Unknown')
+
+    full = genius.song(song_id).get('song', {})
+
+    lyrics = genius.lyrics(song_url=song_url)
+    if not lyrics:
+        return None
+
+    lyrics = _clean_lyrics(lyrics)
+    if remove_section_headers:
+        lyrics = re.sub(r'\[.*?\]\n?', '', lyrics)
+
+    album_raw = full.get('album') or {}
+    if isinstance(album_raw, dict):
+        album_name = album_raw.get('name') or SINGLES_ALBUM
+        album_art = album_raw.get('cover_art_url', '')
+    else:
+        album_name = str(album_raw) if album_raw else SINGLES_ALBUM
+        album_art = ''
+
+    if album_name in ('Unknown Album', ''):
+        album_name = SINGLES_ALBUM
+
+    release_date = full.get('release_date', '') or ''
+    year = extract_year_from_date(release_date)
+
+    featured = [a.get('name', '') for a in full.get('featured_artists', []) if a.get('name')]
+    producers = [a.get('name', '') for a in full.get('producer_artists', []) if a.get('name')]
+    writers = [a.get('name', '') for a in full.get('writer_artists', []) if a.get('name')]
+    pageviews = full.get('stats', {}).get('pageviews')
+
+    return {
+        'title': title,
+        'lyrics': lyrics,
+        'album_name': album_name,
+        'album_art_url': album_art,
+        'release_date': release_date,
+        'year': year,
+        'featured_artists': featured,
+        'producers': producers,
+        'writers': writers,
+        'pageviews': pageviews,
+    }
+
+
+def _build_song_section(song):
+    """Build a markdown section from a song dict."""
+    title = song.get('title', 'Unknown')
+    lyrics = song.get('lyrics', '')
+    if not lyrics:
+        return ""
+
+    section = f"# {title}\n\n"
+
+    credits_parts = []
+    if song.get('featured_artists'):
+        credits_parts.append(f"**Featuring:** {', '.join(song['featured_artists'])}")
+    if song.get('producers'):
+        credits_parts.append(f"**Produced by:** {', '.join(song['producers'])}")
+    if song.get('writers'):
+        credits_parts.append(f"**Written by:** {', '.join(song['writers'])}")
+    if song.get('pageviews'):
+        credits_parts.append(f"**Views:** {song['pageviews']:,}")
+
+    if credits_parts:
+        section += " | ".join(credits_parts) + "\n\n"
+
+    section += f"{lyrics}\n\n"
+    section += "---\n\n"
+    return section
+
+
+# ------------------------------------------------------------------
+# Main download functions
+# ------------------------------------------------------------------
 
 def download_and_convert(
     artist_name,
@@ -221,17 +236,6 @@ def download_and_convert(
 ):
     """
     Download artist's songs from Genius and save as album-based markdown files.
-
-    Args:
-        artist_name: Name of the artist to search for
-        output_dir: Directory where the artist folder will be created
-        test_limit: Number of songs to download (0 = all songs)
-        max_retries: Number of times to retry on timeout (default: 3)
-        cancel_event: threading.Event that, when set, aborts the download
-        excluded_terms: List of terms to exclude from results
-        remove_section_headers: Whether to strip [Chorus]/[Verse] headers
-        sleep_time: Seconds to wait between API requests
-        skip_existing: Skip album files that already exist on disk
     """
     sanitized_artist = sanitize_filename(artist_name)
     artist_dir = Path(output_dir) / sanitized_artist
@@ -251,15 +255,14 @@ def download_and_convert(
     print(f"Limit: {'All songs' if test_limit == 0 else f'{test_limit} songs'}")
     print(f"{'='*70}\n")
 
-    _check_cancel(cancel_event)
-
-    artist = None
+    # Step 1: Find artist
+    artist_id, artist_display = None, None
     for attempt in range(max_retries):
         try:
             _check_cancel(cancel_event)
-            max_songs = test_limit if test_limit > 0 else None
-            artist = genius.search_artist(artist_name, max_songs=max_songs, sort="title")
-            break
+            artist_id, artist_display = _find_artist(genius, artist_name, cancel_event)
+            if artist_id:
+                break
         except CancelledError:
             raise
         except Exception as e:
@@ -270,86 +273,109 @@ def download_and_convert(
                 _cancellable_sleep(wait_time, cancel_event)
             else:
                 print(f"\n❌ Error searching for artist '{artist_name}' after {max_retries} attempts: {e}")
-                print(f"Suggestion: Try limiting the number of songs with test_limit parameter (e.g., test_limit=50)")
                 return
 
-    if not artist:
+    if not artist_id:
         print(f"\n❌ Artist '{artist_name}' not found on Genius.")
         return
 
-    _check_cancel(cancel_event)
+    print(f"Found: {artist_display}")
 
-    albums = defaultdict(list)
+    # Step 2: Get song list (metadata only — fast)
+    print("Fetching song list...")
+    _check_cancel(cancel_event)
+    song_metas = _fetch_song_list(genius, artist_id, test_limit, cancel_event)
+
+    # Filter excluded terms
+    excluded = genius.excluded_terms or []
+    filtered = []
+    for meta in song_metas:
+        title = meta.get('title', '')
+        if not any(term.lower() in title.lower() for term in excluded):
+            filtered.append(meta)
+
+    total = len(filtered)
+    skipped_count = len(song_metas) - total
+    if skipped_count > 0:
+        print(f"Filtered out {skipped_count} songs (excluded terms)")
+    print(f"Downloading lyrics for {total} songs...\n")
+
+    # Step 3: Fetch lyrics + metadata per song (with cancel + progress)
+    songs_data = []
     seen_titles = set()
 
-    for song in artist.songs:
-        title = getattr(song, 'title', None) or "Unknown Title"
+    for i, meta in enumerate(filtered, 1):
+        _check_cancel(cancel_event)
+        title = meta.get('title', 'Unknown')
 
         if title in seen_titles:
             continue
         seen_titles.add(title)
 
-        album_name, release_date, year, album_art_url = get_album_info(song)
+        print(f"[{i}/{total}] {title}")
 
-        if album_name in ("Unknown Album", "", None):
-            album_name = SINGLES_ALBUM
+        try:
+            song = _fetch_full_song(genius, meta, remove_section_headers)
+            if song:
+                songs_data.append(song)
+            else:
+                print(f"  ⚠️ No lyrics found, skipping")
+        except CancelledError:
+            raise
+        except Exception as e:
+            print(f"  ⚠️ Error: {e}")
+            continue
 
-        albums[album_name].append({
-            'song': song,
-            'release_date': release_date,
-            'year': year,
-            'album_art_url': album_art_url,
-        })
+    if not songs_data:
+        print("\n❌ No songs downloaded.")
+        return
+
+    # Step 4: Group by album and write files
+    albums = defaultdict(list)
+    for song in songs_data:
+        albums[song['album_name']].append(song)
 
     artist_dir.mkdir(parents=True, exist_ok=True)
-
     print(f"\n📁 Saving to: {artist_dir}\n")
 
     successful_albums = 0
     failed_albums = 0
 
-    for album_name, songs_data in albums.items():
+    for album_name, songs in albums.items():
         _check_cancel(cancel_event)
         try:
-            first_song_data = songs_data[0]
-            year = first_song_data['year']
-            release_date = first_song_data['release_date']
-            album_art_url = first_song_data['album_art_url']
-
             is_singles = (album_name == SINGLES_ALBUM)
+            first = songs[0]
+            year = first['year']
+            release_date = first['release_date']
+            album_art = first['album_art_url']
 
             sanitized_fn = _build_album_filename(album_name, "" if is_singles else year)
             file_path = artist_dir / sanitized_fn
 
             content = "---\n"
-            content += f"artist: {yaml_safe(artist.name)}\n"
+            content += f"artist: {yaml_safe(artist_display)}\n"
             content += f"album: {yaml_safe(album_name)}\n"
             if is_singles:
                 content += "type: singles\n"
-
             if release_date and not is_singles:
                 content += f"release_date: {release_date}\n"
-
             if year and not is_singles:
                 content += f"year: {year}\n"
-
-            if album_art_url:
-                content += f"album_art: {album_art_url}\n"
-
+            if album_art:
+                content += f"album_art: {album_art}\n"
             content += "---\n"
 
-            for song_data in songs_data:
-                song = song_data['song']
-                meta = _get_song_metadata(song)
-                song_section = create_song_section(song, artist.name, metadata=meta)
-                if song_section:
-                    content += song_section
+            for song in songs:
+                section = _build_song_section(song)
+                if section:
+                    content += section
 
             with open(file_path, 'w', encoding='utf-8') as f:
                 f.write(content)
 
             successful_albums += 1
-            print(f"✓ {sanitized_fn} ({len(songs_data)} songs)")
+            print(f"✓ {sanitized_fn} ({len(songs)} songs)")
 
         except CancelledError:
             raise
@@ -379,16 +405,6 @@ def download_multiple_artists(
 ):
     """
     Download lyrics for multiple artists.
-
-    Args:
-        artists: List of artist names
-        output_dir: Directory where artist folders will be created
-        test_limit: Number of songs per artist (0 = all songs)
-        cancel_event: threading.Event that, when set, aborts the download
-        excluded_terms: List of terms to exclude from results
-        remove_section_headers: Whether to strip [Chorus]/[Verse] headers
-        sleep_time: Seconds to wait between API requests
-        skip_existing: Skip album files that already exist on disk
     """
     print(f"\n{'#'*70}")
     print(f"# BULK DOWNLOAD: {len(artists)} artists")
